@@ -1,0 +1,350 @@
+package com.nymfan.soulbound;
+
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.*;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.command.*;
+import org.bukkit.entity.Player;
+import org.bukkit.event.*;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.inventory.*;
+import org.bukkit.event.player.*;
+import org.bukkit.inventory.*;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
+import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.util.Vector;
+
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+
+public final class SoulboundPlugin extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
+    private final Map<UUID, Integer> souls = new HashMap<>();
+    private final Map<UUID, Long> lastKill = new HashMap<>();
+    private final Map<UUID, Long> lastStandDeadline = new HashMap<>();
+    private final Map<UUID, Long> protectionUntil = new HashMap<>();
+    private final Map<UUID, Long> soulLockUntil = new HashMap<>();
+    private final Map<UUID, Long> lastSecondWind = new HashMap<>();
+    private final Map<UUID, Long> lastDash = new HashMap<>();
+    private final Map<UUID, List<String>> passives = new HashMap<>();
+    private final Map<UUID, Map<UUID, KillRecord>> killHistory = new HashMap<>();
+    private final Set<UUID> pendingSecondWind = new HashSet<>();
+    private NamespacedKey menuKey;
+
+    private record KillRecord(int count, long time) {}
+
+    @Override public void onEnable() {
+        saveDefaultConfig();
+        menuKey = new NamespacedKey(this, "passive");
+        loadData();
+        Objects.requireNonNull(getCommand("souls")).setExecutor(this);
+        Objects.requireNonNull(getCommand("souls")).setTabCompleter(this);
+        Objects.requireNonNull(getCommand("souladmin")).setExecutor(this);
+        Objects.requireNonNull(getCommand("souladmin")).setTabCompleter(this);
+        getServer().getPluginManager().registerEvents(this, this);
+        startTargetTask();
+        startMaintenanceTask();
+        getLogger().info("Soulbound enabled. Loaded " + souls.size() + " player profiles.");
+    }
+
+    @Override public void onDisable() { saveData(); }
+
+    private int getSouls(UUID id) { return souls.getOrDefault(id, getConfig().getInt("starting-souls", 3)); }
+    private int maxSouls() { return getConfig().getInt("maximum-souls", 8); }
+    private boolean has(Player p, String passive) { return passives.getOrDefault(p.getUniqueId(), List.of()).contains(passive); }
+
+    private void saveData() {
+        var data = new org.bukkit.configuration.file.YamlConfiguration();
+        for (UUID id : souls.keySet()) data.set("players." + id + ".souls", souls.get(id));
+        for (UUID id : passives.keySet()) data.set("players." + id + ".passives", passives.get(id));
+        for (UUID id : lastKill.keySet()) data.set("players." + id + ".last-kill", lastKill.get(id));
+        for (UUID id : lastStandDeadline.keySet()) data.set("players." + id + ".last-stand-deadline", lastStandDeadline.get(id));
+        try { data.save(new java.io.File(getDataFolder(), "players.yml")); }
+        catch (Exception ex) { getLogger().severe("Could not save players.yml: " + ex.getMessage()); }
+    }
+
+    private void loadData() {
+        var file = new java.io.File(getDataFolder(), "players.yml");
+        if (!file.exists()) return;
+        var data = org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(file);
+        var section = data.getConfigurationSection("players");
+        if (section == null) return;
+        for (String key : section.getKeys(false)) {
+            try {
+                UUID id = UUID.fromString(key);
+                souls.put(id, data.getInt("players." + key + ".souls", 3));
+                passives.put(id, data.getStringList("players." + key + ".passives"));
+                if (data.contains("players." + key + ".last-kill")) lastKill.put(id, data.getLong("players." + key + ".last-kill"));
+                if (data.contains("players." + key + ".last-stand-deadline")) lastStandDeadline.put(id, data.getLong("players." + key + ".last-stand-deadline"));
+            } catch (IllegalArgumentException ignored) {}
+        }
+    }
+
+    private void ensureProfile(Player p) {
+        souls.putIfAbsent(p.getUniqueId(), getConfig().getInt("starting-souls", 3));
+        lastKill.putIfAbsent(p.getUniqueId(), System.currentTimeMillis());
+    }
+
+    @EventHandler public void onJoin(PlayerJoinEvent e) {
+        Player p = e.getPlayer(); ensureProfile(p);
+        protectionUntil.put(p.getUniqueId(), System.currentTimeMillis() + getConfig().getLong("respawn-protection-seconds", 30) * 1000L);
+        p.sendMessage(Component.text("Soulbound ", NamedTextColor.DARK_PURPLE).append(Component.text("• Âmes : " + getSouls(p.getUniqueId()) + "/" + maxSouls(), NamedTextColor.LIGHT_PURPLE)));
+        if (getSouls(p.getUniqueId()) == 1) applyLastStand(p);
+    }
+
+    @EventHandler public void onQuit(PlayerQuitEvent e) { saveData(); }
+
+    @EventHandler public void onRespawn(PlayerRespawnEvent e) {
+        Player p = e.getPlayer();
+        Bukkit.getScheduler().runTaskLater(this, () -> {
+            protectionUntil.put(p.getUniqueId(), System.currentTimeMillis() + getConfig().getLong("respawn-protection-seconds", 30) * 1000L);
+            soulLockUntil.put(p.getUniqueId(), System.currentTimeMillis() + getConfig().getLong("soul-lock-seconds", 600) * 1000L);
+            if (getSouls(p.getUniqueId()) == 1) applyLastStand(p);
+        }, 1L);
+    }
+
+    @EventHandler public void onDamage(EntityDamageByEntityEvent e) {
+        if (!(e.getEntity() instanceof Player victim)) return;
+        Player attacker = e.getDamager() instanceof Player p ? p :
+                e.getDamager() instanceof org.bukkit.entity.Projectile projectile && projectile.getShooter() instanceof Player p ? p : null;
+        long now = System.currentTimeMillis();
+        if (protectionUntil.getOrDefault(victim.getUniqueId(), 0L) > now ||
+            attacker != null && protectionUntil.getOrDefault(attacker.getUniqueId(), 0L) > now) { e.setCancelled(true); return; }
+        if (attacker == null || attacker.equals(victim)) return;
+        if (getSouls(victim.getUniqueId()) == 1 && lastStandDeadline.containsKey(victim.getUniqueId())) e.setDamage(e.getDamage() * getConfig().getDouble("last-stand.damage-multiplier", 1.15));
+        if (has(victim, "thorns")) attacker.damage(getConfig().getDouble("passives.thorns.reflected-damage", 1.0), victim);
+        if (has(attacker, "bleed")) {
+            double damage = getConfig().getDouble("passives.bleed.damage", 1.0);
+            int duration = getConfig().getInt("passives.bleed.duration-seconds", 3);
+            new BukkitRunnable() { int ticks = 0; public void run() {
+                if (!victim.isOnline() || victim.isDead() || ticks++ >= duration) { cancel(); return; }
+                victim.damage(damage, attacker);
+            }}.runTaskTimer(this, 20L, 20L);
+        }
+        if (has(attacker, "lifesteal")) {
+            double heal = getConfig().getDouble("passives.lifesteal.heal", 1.0);
+            double max = Objects.requireNonNull(attacker.getAttribute(Attribute.MAX_HEALTH)).getValue();
+            attacker.setHealth(Math.min(max, attacker.getHealth() + heal));
+        }
+    }
+
+    @EventHandler public void onDeath(PlayerDeathEvent e) {
+        Player victim = e.getEntity(); Player killer = victim.getKiller();
+        UUID v = victim.getUniqueId(); int old = getSouls(v);
+        if (killer != null && !killer.equals(victim)) {
+            UUID k = killer.getUniqueId();
+            long now = System.currentTimeMillis();
+            if (soulLockUntil.getOrDefault(k, 0L) > now || soulLockUntil.getOrDefault(v, 0L) > now) {
+                killer.sendMessage(Component.text("Âmes verrouillées après une mort : attends avant de gagner/perdre une âme.", NamedTextColor.RED));
+                return;
+            }
+            Map<UUID, KillRecord> history = killHistory.computeIfAbsent(k, x -> new HashMap<>());
+            KillRecord previous = history.get(v);
+            int count = previous == null || now - previous.time() > 86_400_000L ? 1 : previous.count() + 1;
+            history.put(v, new KillRecord(count, now));
+            if (count > getConfig().getInt("anti-farm.max-kills-per-victim", 3)) {
+                killer.sendMessage(Component.text("Anti-farm : aucun gain supplémentaire sur ce joueur.", NamedTextColor.RED));
+                return;
+            }
+            if (old > 1) {
+                souls.put(v, old - 1);
+                removeLastPassive(v);
+            }
+            int gained = 1;
+            if (old == 1 && lastStandDeadline.containsKey(v)) {
+                gained = getConfig().getInt("last-stand.revenge-souls", 2);
+                lastStandDeadline.remove(v);
+            }
+            if (getSouls(k) < getSouls(v)) gained += getConfig().getInt("rewards.kill-higher-souls-bonus", 1);
+            if (old == 1) gained += getConfig().getInt("rewards.kill-one-soul-bonus", 1);
+            int before = getSouls(k);
+            souls.put(k, Math.min(maxSouls(), before + gained));
+            lastKill.put(k, now);
+            lastStandDeadline.remove(k);
+            killer.sendMessage(Component.text("+" + (getSouls(k) - before) + " âme(s) ! Total : " + getSouls(k), NamedTextColor.GREEN));
+            victim.sendMessage(Component.text("Tu as perdu une âme. Total : " + getSouls(v), NamedTextColor.RED));
+            if (getSouls(v) == 1) beginLastStand(victim);
+            if (getSouls(k) > before) killer.playSound(killer.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1f, 1.3f);
+        } else {
+            if (old > 1) { souls.put(v, old - 1); removeLastPassive(v); }
+            else souls.put(v, 1);
+            victim.sendMessage(Component.text("Mort PvE : une âme est détruite. Total : " + getSouls(v), NamedTextColor.RED));
+            if (getSouls(v) == 1) beginLastStand(victim);
+        }
+        saveData();
+    }
+
+    private void beginLastStand(Player p) {
+        long deadline = System.currentTimeMillis() + getConfig().getLong("last-stand-hours", 24) * 3_600_000L;
+        lastStandDeadline.put(p.getUniqueId(), deadline);
+        applyLastStand(p);
+        p.sendMessage(Component.text("LAST STAND ! Tu n'as plus qu'une âme. Fais un kill dans les prochaines 24 h ou tu perdras tes bonus et subiras une pénalité.", NamedTextColor.RED));
+        Bukkit.broadcast(Component.text(p.getName() + " est en LAST STAND !", NamedTextColor.GOLD));
+        saveData();
+    }
+
+    private void applyLastStand(Player p) {
+        p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 20 * 60 * 60, getConfig().getInt("last-stand.speed-amplifier", 0), true, false));
+    }
+
+    private void removeLastPassive(UUID id) {
+        List<String> list = new ArrayList<>(passives.getOrDefault(id, List.of()));
+        if (!list.isEmpty()) { String removed = list.remove(list.size() - 1); passives.put(id, list);
+            Player p = Bukkit.getPlayer(id); if (p != null) p.sendMessage(Component.text("Bonus perdu : " + removed, NamedTextColor.RED)); }
+    }
+
+    private void startTargetTask() {
+        new BukkitRunnable() { public void run() {
+            if (souls.isEmpty()) return;
+            int highest = souls.values().stream().max(Integer::compareTo).orElse(0);
+            List<UUID> leaders = souls.entrySet().stream().filter(x -> x.getValue() == highest).map(Map.Entry::getKey).toList();
+            for (UUID id : leaders) {
+                Player target = Bukkit.getPlayer(id); if (target == null) continue;
+                target.getWorld().spawnParticle(Particle.SOUL_FIRE_FLAME, target.getLocation().add(0, 1, 0), 8, .6, .8, .6, .01);
+                Bukkit.broadcast(Component.text("CIBLE : " + target.getName() + " • " + highest + " âmes • " +
+                        target.getWorld().getName() + " " + target.getLocation().getBlockX() + " " +
+                        target.getLocation().getBlockY() + " " + target.getLocation().getBlockZ(), NamedTextColor.DARK_RED));
+            }
+        }}.runTaskTimer(this, 20L, getConfig().getLong("target-reveal-interval-seconds", 30) * 20L);
+    }
+
+    private void startMaintenanceTask() {
+        new BukkitRunnable() { public void run() {
+            long now = System.currentTimeMillis();
+            for (UUID id : new ArrayList<>(lastStandDeadline.keySet())) {
+                if (lastStandDeadline.get(id) <= now) {
+                    Player p = Bukkit.getPlayer(id);
+                    lastStandDeadline.remove(id); passives.remove(id);
+                    if (p != null) {
+                        p.sendMessage(Component.text("LAST STAND échoué : tous tes bonus sont perdus.", NamedTextColor.RED));
+                        p.addPotionEffect(new PotionEffect(PotionEffectType.WEAKNESS, 20 * 60 * 30, 0));
+                        p.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 20 * 60 * 5, 0));
+                    }
+                }
+            }
+            if (getConfig().getBoolean("soul-decay.enabled", true)) {
+                long inactive = getConfig().getLong("soul-decay.inactive-days", 3) * 86_400_000L;
+                for (UUID id : new ArrayList<>(souls.keySet())) {
+                    if (getSouls(id) > 1 && now - lastKill.getOrDefault(id, now) >= inactive) {
+                        souls.put(id, getSouls(id) - 1); removeLastPassive(id); lastKill.put(id, now);
+                        Player p = Bukkit.getPlayer(id); if (p != null) p.sendMessage(Component.text("Une âme s'est dissipée après ton inactivité.", NamedTextColor.RED));
+                    }
+                }
+            }
+            saveData();
+        }}.runTaskTimer(this, 1200L, Math.max(1, getConfig().getLong("soul-decay.interval-hours", 24)) * 72000L);
+    }
+
+    private void openMenu(Player p) {
+        ensureProfile(p);
+        Inventory inv = Bukkit.createInventory(null, 27, Component.text("Âmes • Bonus", NamedTextColor.DARK_PURPLE));
+        ItemStack info = item(Material.SOUL_LANTERN, "Âmes : " + getSouls(p.getUniqueId()) + "/" + maxSouls(), List.of("Chaque âme au-dessus de 3 débloque un choix.", "Tes bonus les plus récents partent en premier."));
+        inv.setItem(4, info);
+        String[] choices = {"lifesteal", "thorns", "second_wind", "bleed", "dash", "double_jump", "tracker", "death_mark"};
+        Material[] mats = {Material.GHAST_TEAR, Material.SHIELD, Material.GOLDEN_APPLE, Material.IRON_SWORD, Material.FEATHER, Material.RABBIT_FOOT, Material.COMPASS, Material.SPECTRAL_ARROW};
+        int slot = 10;
+        for (int i=0;i<choices.length;i++) {
+            String key = choices[i];
+            inv.setItem(slot++, passiveItem(key, mats[i]));
+        }
+        p.openInventory(inv);
+    }
+
+    private ItemStack passiveItem(String key, Material mat) {
+        ItemStack stack = item(mat, key.replace('_',' ').toUpperCase(Locale.ROOT), List.of("Clique pour choisir ce bonus."));
+        ItemMeta meta = stack.getItemMeta(); meta.getPersistentDataContainer().set(menuKey, PersistentDataType.STRING, key); stack.setItemMeta(meta); return stack;
+    }
+    private ItemStack item(Material mat, String name, List<String> lore) {
+        ItemStack stack = new ItemStack(mat); ItemMeta meta = stack.getItemMeta();
+        meta.displayName(Component.text(name, NamedTextColor.LIGHT_PURPLE));
+        meta.lore(lore.stream().map(s -> Component.text(s, NamedTextColor.GRAY)).toList()); stack.setItemMeta(meta); return stack;
+    }
+
+    @EventHandler public void onMenu(InventoryClickEvent e) {
+        if (!(e.getWhoClicked() instanceof Player p) || e.getView().title() == null ||
+                !e.getView().title().equals(Component.text("Âmes • Bonus", NamedTextColor.DARK_PURPLE))) return;
+        e.setCancelled(true);
+        ItemStack clicked = e.getCurrentItem(); if (clicked == null || !clicked.hasItemMeta()) return;
+        String key = clicked.getItemMeta().getPersistentDataContainer().get(menuKey, PersistentDataType.STRING);
+        if (key == null) return;
+        int unlocked = Math.max(0, getSouls(p.getUniqueId()) - 3);
+        List<String> owned = passives.computeIfAbsent(p.getUniqueId(), x -> new ArrayList<>());
+        if (unlocked <= owned.size()) { p.sendMessage(Component.text("Il te faut une âme supplémentaire pour débloquer un autre bonus.", NamedTextColor.RED)); return; }
+        if (owned.contains(key)) { p.sendMessage(Component.text("Tu possèdes déjà ce bonus.", NamedTextColor.RED)); return; }
+        owned.add(key); p.sendMessage(Component.text("Bonus débloqué : " + key, NamedTextColor.GREEN)); p.closeInventory(); saveData();
+    }
+
+    @EventHandler public void onMove(PlayerMoveEvent e) {
+        if (e.getTo() == null || e.getFrom().getBlockX() == e.getTo().getBlockX() &&
+                e.getFrom().getBlockY() == e.getTo().getBlockY() && e.getFrom().getBlockZ() == e.getTo().getBlockZ()) return;
+        Player p = e.getPlayer();
+        if (has(p, "dash") && p.isSneaking() && p.isOnGround() && lastDash.getOrDefault(p.getUniqueId(), 0L) < System.currentTimeMillis()) {
+            lastDash.put(p.getUniqueId(), System.currentTimeMillis() + getConfig().getLong("passives.dash.cooldown-seconds", 12) * 1000L);
+            Vector direction = p.getLocation().getDirection().normalize().multiply(getConfig().getDouble("passives.dash.power", 1.4));
+            direction.setY(.25); p.setVelocity(direction); p.getWorld().spawnParticle(Particle.SOUL, p.getLocation(), 18, .3, .2, .3, .02);
+        }
+    }
+
+    @EventHandler public void onDamageByPlayer(EntityDamageByEntityEvent e) {
+        if (!(e.getEntity() instanceof Player p) || e.getFinalDamage() < p.getHealth()) return;
+        if (has(p, "second_wind")) {
+            long now = System.currentTimeMillis();
+            if (lastSecondWind.getOrDefault(p.getUniqueId(), 0L) <= now) {
+                e.setCancelled(true); p.setHealth(Math.min(Objects.requireNonNull(p.getAttribute(Attribute.MAX_HEALTH)).getValue(),
+                        p.getHealth() + getConfig().getDouble("passives.second-wind.heal", 4.0)));
+                lastSecondWind.put(p.getUniqueId(), now + getConfig().getLong("passives.second-wind.cooldown-seconds", 300) * 1000L);
+                p.sendMessage(Component.text("SECOND WIND !", NamedTextColor.GREEN));
+            }
+        }
+    }
+
+    @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (command.getName().equalsIgnoreCase("souls")) {
+            if (!(sender instanceof Player p)) { sender.sendMessage("Cette commande doit être utilisée en jeu."); return true; }
+            if (args.length > 0 && args[0].equalsIgnoreCase("top")) {
+                souls.entrySet().stream().sorted(Map.Entry.<UUID,Integer>comparingByValue().reversed()).limit(10).forEach(entry -> {
+                    OfflinePlayer op = Bukkit.getOfflinePlayer(entry.getKey());
+                    p.sendMessage(Component.text(op.getName() + " : " + entry.getValue() + " âmes", NamedTextColor.LIGHT_PURPLE));
+                }); return true;
+            }
+            if (args.length > 0 && args[0].equalsIgnoreCase("info")) {
+                p.sendMessage(Component.text("Âmes : " + getSouls(p.getUniqueId()) + "/" + maxSouls(), NamedTextColor.LIGHT_PURPLE));
+                p.sendMessage(Component.text("Bonus : " + String.join(", ", passives.getOrDefault(p.getUniqueId(), List.of())), NamedTextColor.GRAY));
+                Long deadline = lastStandDeadline.get(p.getUniqueId());
+                if (deadline != null) p.sendMessage(Component.text("Last Stand : " + Math.max(0, (deadline-System.currentTimeMillis())/3600000) + " h restantes", NamedTextColor.RED));
+                return true;
+            }
+            openMenu(p); return true;
+        }
+        if (command.getName().equalsIgnoreCase("souladmin")) {
+            if (!sender.hasPermission("soulbound.admin")) { sender.sendMessage("Permission refusée."); return true; }
+            if (args.length < 2) return false;
+            Player target = Bukkit.getPlayerExact(args[1]);
+            if (target == null) { sender.sendMessage("Joueur introuvable ou hors ligne."); return true; }
+            ensureProfile(target);
+            if (args[0].equalsIgnoreCase("reset")) { souls.put(target.getUniqueId(), getConfig().getInt("starting-souls", 3)); passives.remove(target.getUniqueId()); lastStandDeadline.remove(target.getUniqueId()); }
+            else if (args.length >= 3) {
+                int amount; try { amount = Integer.parseInt(args[2]); } catch (NumberFormatException ex) { sender.sendMessage("Nombre invalide."); return true; }
+                if (args[0].equalsIgnoreCase("set")) souls.put(target.getUniqueId(), Math.max(1, Math.min(maxSouls(), amount)));
+                else if (args[0].equalsIgnoreCase("add")) souls.put(target.getUniqueId(), Math.max(1, Math.min(maxSouls(), getSouls(target.getUniqueId()) + amount)));
+                else return false;
+            } else return false;
+            saveData(); sender.sendMessage("Âmes de " + target.getName() + " : " + getSouls(target.getUniqueId())); return true;
+        }
+        return false;
+    }
+
+    @Override public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        if (command.getName().equalsIgnoreCase("souls") && args.length == 1) return List.of("top", "info");
+        if (command.getName().equalsIgnoreCase("souladmin")) {
+            if (args.length == 1) return List.of("set", "add", "reset");
+            if (args.length == 2) return Bukkit.getOnlinePlayers().stream().map(Player::getName).toList();
+        }
+        return List.of();
+    }
+}
