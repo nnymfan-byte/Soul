@@ -433,10 +433,28 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
 
     @EventHandler public void onToggleFlight(PlayerToggleFlightEvent e) {
         Player p = e.getPlayer();
-        if (has(p, "double_jump") && !p.isOnGround()) { e.setCancelled(true); p.setFlying(false); p.setAllowFlight(false); Vector v = p.getVelocity(); v.setY(getConfig().getDouble("passives.double-jump.power", .75)); p.setVelocity(v); p.getWorld().spawnParticle(Particle.CLOUD, p.getLocation(), 16, .4, .2, .4, .03); }
+        if (!has(p, "double_jump")) return;
+        e.setCancelled(true);
+        p.setFlying(false);
+        if (p.isOnGround()) return;
+        if (!airborne.add(p.getUniqueId())) return;
+        p.setAllowFlight(false);
+        Vector velocity = p.getVelocity();
+        velocity.setY(getConfig().getDouble("passives.double-jump.power", .75));
+        p.setVelocity(velocity);
+        p.getWorld().spawnParticle(Particle.CLOUD, p.getLocation(), 16, .4, .2, .4, .03);
+        p.playSound(p.getLocation(), Sound.ENTITY_BAT_TAKEOFF, .8f, 1.2f);
     }
 
-    @EventHandler public void onGround(PlayerMoveEvent e) { if (e.getPlayer().isOnGround() && has(e.getPlayer(), "double_jump")) e.getPlayer().setAllowFlight(true); }
+    @EventHandler public void onGround(PlayerMoveEvent e) {
+        Player p = e.getPlayer();
+        if (p.isOnGround() && has(p, "double_jump")) {
+            airborne.remove(p.getUniqueId());
+            p.setAllowFlight(true);
+        }
+        if (!has(p, "double_jump") && p.getAllowFlight() && !p.getGameMode().equals(GameMode.CREATIVE)
+                && !p.getGameMode().equals(GameMode.SPECTATOR)) p.setAllowFlight(false);
+    }
 
     @EventHandler public void onMove(PlayerMoveEvent e) {
         if (e.getTo() == null || e.getFrom().getBlockX() == e.getTo().getBlockX() &&
