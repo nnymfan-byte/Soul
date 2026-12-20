@@ -39,6 +39,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
     private final Map<UUID, List<String>> passives = new HashMap<>();
     private final Map<UUID, Map<UUID, KillRecord>> killHistory = new HashMap<>();
     private final Set<UUID> pendingSecondWind = new HashSet<>();
+    private final Set<UUID> bleedTicking = new HashSet<>();
     private NamespacedKey menuKey;
 
     private record KillRecord(int count, long time) {}
@@ -137,12 +138,13 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
             protectionUntil.put(p.getUniqueId(), System.currentTimeMillis() + getConfig().getLong("respawn-protection-seconds", 30) * 1000L);
             soulLockUntil.put(p.getUniqueId(), System.currentTimeMillis() + getConfig().getLong("soul-lock-seconds", 600) * 1000L);
             if (getSouls(p.getUniqueId()) == 1 && lastStandDeadline.containsKey(p.getUniqueId())) applyLastStand(p);
+            if (lastStandFailed.contains(p.getUniqueId())) applyLastStandPenalty(p);
             applyComeback(p);
         }, 1L);
     }
 
     @EventHandler public void onDamage(EntityDamageByEntityEvent e) {
-        if (!(e.getEntity() instanceof Player victim)) return;
+        if (e.isCancelled() || e.getFinalDamage() <= 0 || !(e.getEntity() instanceof Player victim)) return;
         Player attacker = e.getDamager() instanceof Player p ? p :
                 e.getDamager() instanceof org.bukkit.entity.Projectile projectile && projectile.getShooter() instanceof Player p ? p : null;
         long now = System.currentTimeMillis();
@@ -163,12 +165,15 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
                 attacker.removeMetadata("soulbound_thorns", this);
             });
         }
-        if (has(attacker, "bleed")) {
+        if (has(attacker, "bleed") && !attacker.hasMetadata("soulbound_bleed_tick")) {
             double damage = getConfig().getDouble("passives.bleed.damage", 1.0);
             int duration = getConfig().getInt("passives.bleed.duration-seconds", 3);
-            new BukkitRunnable() { int ticks = 0; public void run() {
-                if (!victim.isOnline() || victim.isDead() || ticks++ >= duration) { cancel(); return; }
-                victim.damage(damage, attacker);
+            UUID victimId = victim.getUniqueId();
+            if (bleedTicking.add(victimId)) new BukkitRunnable() { int ticks = 0; public void run() {
+                if (!victim.isOnline() || victim.isDead() || ticks++ >= duration) { bleedTicking.remove(victimId); cancel(); return; }
+                attacker.setMetadata("soulbound_bleed_tick", new org.bukkit.metadata.FixedMetadataValue(SoulboundPlugin.this, true));
+                try { victim.damage(damage, attacker); }
+                finally { attacker.removeMetadata("soulbound_bleed_tick", SoulboundPlugin.this); }
             }}.runTaskTimer(this, 20L, 20L);
         }
         if (has(attacker, "blood_pact") && cooldownReady(attacker, "blood_pact", 45)) { attacker.setHealth(Math.min(attacker.getMaxHealth(), attacker.getHealth() + 4)); e.setDamage(e.getDamage() * 1.15); }
@@ -227,16 +232,17 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
                 lastStandDeadline.remove(k); lastStandMarkedBy.remove(k);
                 killer.sendMessage(Component.text("+" + actual + " âme(s) ! Total : " + getSouls(k), NamedTextColor.GREEN));
                 if (actual > 0) killer.playSound(killer.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1f, 1.3f);
-                if (actual > 0 && has(killer, "bonus_steal") && cooldownReady(killer, "bonus_steal", 180)) {
+                if (actual > 0 && has(killer, "bonus_steal")) {
                     List<String> victimChoices = passives.get(v);
-                    if (victimChoices != null && !victimChoices.isEmpty()) {
+                    List<String> killerChoices = passives.computeIfAbsent(k, x -> new ArrayList<>());
+                    int slots = Math.max(0, getSouls(k) - 3);
+                    if (cooldownReady(killer, "bonus_steal", 180) && victimChoices != null && !victimChoices.isEmpty()
+                            && killerChoices.size() < slots && !killerChoices.contains(victimChoices.get(victimChoices.size() - 1))) {
                         String stolen = victimChoices.remove(victimChoices.size() - 1);
-                        List<String> killerChoices = passives.computeIfAbsent(k, x -> new ArrayList<>());
-                        int slots = Math.max(0, getSouls(k) - 3);
-                        if (!killerChoices.contains(stolen) && killerChoices.size() < slots) {
-                            killerChoices.add(stolen);
-                            killer.sendMessage(Component.text("Bonus volé : " + stolen, NamedTextColor.GOLD));
-                        }
+                        killerChoices.add(stolen);
+                        killer.sendMessage(Component.text("BONUS STEAL : " + stolen, NamedTextColor.GOLD));
+                        Player victimPlayer = Bukkit.getPlayer(v);
+                        if (victimPlayer != null) victimPlayer.sendMessage(Component.text("Ton bonus " + stolen + " a été volé !", NamedTextColor.RED));
                     }
                 }
             } else if (farmBlocked) killer.sendMessage(Component.text("Anti-farm : aucun gain sur ce joueur pour le moment.", NamedTextColor.RED));
@@ -365,7 +371,25 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
     }
 
     private ItemStack passiveItem(String key, Material mat) {
-        ItemStack stack = item(mat, key.replace('_',' ').toUpperCase(Locale.ROOT), List.of("Clique pour choisir ce bonus."));
+        String description = switch (key) {
+            case "lifesteal" -> "Rend une partie des dégâts infligés en santé.";
+            case "thorns" -> "Renvoie des dégâts à ton attaquant.";
+            case "second_wind" -> "Évite un coup fatal et te soigne (recharge longue).";
+            case "bleed" -> "Tes coups infligent des dégâts supplémentaires dans le temps.";
+            case "dash" -> "Accroupis-toi en avançant pour effectuer une ruée.";
+            case "double_jump" -> "Permet un second saut dans les airs.";
+            case "tracker" -> "Utilise une boussole pour suivre le joueur en tête.";
+            case "death_mark" -> "Révèle brièvement les ennemis que tu frappes.";
+            case "execute" -> "Inflige plus de dégâts aux ennemis affaiblis.";
+            case "king_hunter" -> "Inflige plus de dégâts aux joueurs ayant plus d'âmes.";
+            case "dodge" -> "Chance d'esquiver une attaque.";
+            case "frenzy" -> "Inflige plus de dégâts lorsque ta santé est basse.";
+            case "blood_pact" -> "Soigne et renforce une attaque périodiquement.";
+            case "bonus_steal" -> "Peut voler le dernier bonus d'un joueur éliminé.";
+            default -> "Bonus passif Soulbound.";
+        };
+        boolean owned = false;
+        ItemStack stack = item(mat, key.replace('_',' ').toUpperCase(Locale.ROOT), List.of(description, "Clique pour choisir ce bonus."));
         ItemMeta meta = stack.getItemMeta(); meta.getPersistentDataContainer().set(menuKey, PersistentDataType.STRING, key); stack.setItemMeta(meta); return stack;
     }
     private ItemStack item(Material mat, String name, List<String> lore) {
