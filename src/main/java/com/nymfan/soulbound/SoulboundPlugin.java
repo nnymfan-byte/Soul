@@ -151,6 +151,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         if (protectionUntil.getOrDefault(victim.getUniqueId(), 0L) > now ||
             attacker != null && protectionUntil.getOrDefault(attacker.getUniqueId(), 0L) > now) { e.setCancelled(true); return; }
         if (attacker == null || attacker.equals(victim)) return;
+        if (attacker.hasMetadata("soulbound_bleed_tick") || attacker.hasMetadata("soulbound_thorns")) return;
         if (isSafeZone(victim.getLocation()) || isSafeZone(attacker.getLocation())) { e.setCancelled(true); return; }
         if (has(victim, "dodge") && Math.random() < getConfig().getDouble("passives.dodge.chance", 0.12)) { e.setCancelled(true); victim.getWorld().spawnParticle(Particle.CLOUD, victim.getLocation(), 12, .4, .5, .4, .02); victim.sendMessage(Component.text("ESQUIVE !", NamedTextColor.AQUA)); return; }
         if (has(attacker, "execute") && victim.getHealth() <= getConfig().getDouble("passives.execute.health-threshold", 4.0) && cooldownReady(attacker, "execute", 8)) e.setDamage(e.getDamage() * getConfig().getDouble("passives.execute.multiplier", 1.5));
@@ -365,12 +366,12 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         int slot = 10;
         for (int i=0;i<choices.length;i++) {
             String key = choices[i];
-            inv.setItem(slot++, passiveItem(key, mats[i]));
+            inv.setItem(slot++, passiveItem(p, key, mats[i]));
         }
         p.openInventory(inv);
     }
 
-    private ItemStack passiveItem(String key, Material mat) {
+    private ItemStack passiveItem(Player p, String key, Material mat) {
         String description = switch (key) {
             case "lifesteal" -> "Rend une partie des dégâts infligés en santé.";
             case "thorns" -> "Renvoie des dégâts à ton attaquant.";
@@ -388,8 +389,10 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
             case "bonus_steal" -> "Peut voler le dernier bonus d'un joueur éliminé.";
             default -> "Bonus passif Soulbound.";
         };
-        boolean owned = false;
-        ItemStack stack = item(mat, key.replace('_',' ').toUpperCase(Locale.ROOT), List.of(description, "Clique pour choisir ce bonus."));
+        List<String> lore = new ArrayList<>();
+        lore.add(description);
+        lore.add(has(p, key) ? "STATUT : DÉJÀ SÉLECTIONNÉ" : "Clique pour choisir ce bonus.");
+        ItemStack stack = item(mat, key.replace('_',' ').toUpperCase(Locale.ROOT), lore);
         ItemMeta meta = stack.getItemMeta(); meta.getPersistentDataContainer().set(menuKey, PersistentDataType.STRING, key); stack.setItemMeta(meta); return stack;
     }
     private ItemStack item(Material mat, String name, List<String> lore) {
