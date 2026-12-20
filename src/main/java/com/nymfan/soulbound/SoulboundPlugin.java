@@ -131,7 +131,13 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         if (has(attacker, "death_mark")) victim.addPotionEffect(new PotionEffect(PotionEffectType.GLOWING, 60, 0, true, false));
         if (has(attacker, "frenzy") && attacker.getHealth() <= attacker.getMaxHealth() * .5) e.setDamage(e.getDamage() * getConfig().getDouble("passives.frenzy.multiplier", 1.2));
         if (getSouls(victim.getUniqueId()) == 1 && lastStandDeadline.containsKey(victim.getUniqueId())) e.setDamage(e.getDamage() * getConfig().getDouble("last-stand.damage-multiplier", 1.15));
-        if (has(victim, "thorns")) attacker.damage(getConfig().getDouble("passives.thorns.reflected-damage", 1.0), victim);
+        if (has(victim, "thorns") && !attacker.hasMetadata("soulbound_thorns")) {
+            attacker.setMetadata("soulbound_thorns", new org.bukkit.metadata.FixedMetadataValue(this, true));
+            Bukkit.getScheduler().runTask(this, () -> {
+                if (attacker.isOnline() && !attacker.isDead()) attacker.damage(getConfig().getDouble("passives.thorns.reflected-damage", 1.0), victim);
+                attacker.removeMetadata("soulbound_thorns", this);
+            });
+        }
         if (has(attacker, "bleed")) {
             double damage = getConfig().getDouble("passives.bleed.damage", 1.0);
             int duration = getConfig().getInt("passives.bleed.duration-seconds", 3);
@@ -208,10 +214,9 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
     }
 
     private void beginLastStand(Player p) {
+        if (lastStandDeadline.containsKey(p.getUniqueId())) return;
         long deadline = System.currentTimeMillis() + getConfig().getLong("last-stand-hours", 24) * 3_600_000L;
         lastStandDeadline.put(p.getUniqueId(), deadline);
-        Player recentAttacker = p.getKiller();
-        if (recentAttacker != null) lastStandMarkedBy.put(p.getUniqueId(), recentAttacker.getUniqueId());
         applyLastStand(p);
         p.sendMessage(Component.text("LAST STAND ! Tu n'as plus qu'une âme. Fais un kill dans les prochaines 24 h ou tu perdras tes bonus et subiras une pénalité.", NamedTextColor.RED));
         Bukkit.broadcast(Component.text(p.getName() + " est en LAST STAND !", NamedTextColor.GOLD));
@@ -299,8 +304,8 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         Inventory inv = Bukkit.createInventory(null, 54, Component.text("Âmes • Bonus", NamedTextColor.DARK_PURPLE));
         ItemStack info = item(Material.SOUL_LANTERN, "Âmes : " + getSouls(p.getUniqueId()) + "/" + maxSouls(), List.of("Chaque âme au-dessus de 3 débloque un choix.", "Tes bonus les plus récents partent en premier."));
         inv.setItem(4, info);
-        String[] choices = {"lifesteal", "thorns", "second_wind", "bleed", "dash", "double_jump", "tracker", "death_mark"};
-        Material[] mats = {Material.GHAST_TEAR, Material.SHIELD, Material.GOLDEN_APPLE, Material.IRON_SWORD, Material.FEATHER, Material.RABBIT_FOOT, Material.COMPASS, Material.SPECTRAL_ARROW};
+        String[] choices = {"lifesteal", "thorns", "second_wind", "bleed", "dash", "double_jump", "tracker", "death_mark", "execute", "king_hunter", "dodge", "frenzy", "blood_pact", "bonus_steal"};
+        Material[] mats = {Material.GHAST_TEAR, Material.SHIELD, Material.GOLDEN_APPLE, Material.IRON_SWORD, Material.FEATHER, Material.RABBIT_FOOT, Material.COMPASS, Material.SPECTRAL_ARROW, Material.NETHERITE_SWORD, Material.TRIDENT, Material.TOTEM_OF_UNDYING, Material.BLAZE_POWDER, Material.GOLDEN_APPLE, Material.EMERALD};
         int slot = 10;
         for (int i=0;i<choices.length;i++) {
             String key = choices[i];
@@ -367,8 +372,8 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         }
     }
 
-    @EventHandler public void onDamageByPlayer(EntityDamageByEntityEvent e) {
-        if (!(e.getEntity() instanceof Player p) || e.getFinalDamage() < p.getHealth()) return;
+    @EventHandler public void onDamageByPlayer(EntityDamageEvent e) {
+        if (!(e.getEntity() instanceof Player p) || e.isCancelled() || e.getFinalDamage() < p.getHealth()) return;
         if (has(p, "second_wind")) {
             long now = System.currentTimeMillis();
             if (lastSecondWind.getOrDefault(p.getUniqueId(), 0L) <= now) {
