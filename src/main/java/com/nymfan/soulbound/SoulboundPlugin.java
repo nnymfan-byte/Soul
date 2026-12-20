@@ -32,6 +32,8 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
     private final Map<UUID, Long> soulLockUntil = new HashMap<>();
     private final Map<UUID, Long> lastSecondWind = new HashMap<>();
     private final Map<UUID, Long> lastDash = new HashMap<>();
+    private final Map<UUID, Long> lastSpecial = new HashMap<>();
+    private final Set<UUID> airborne = new HashSet<>();
     private final Map<UUID, List<String>> passives = new HashMap<>();
     private final Map<UUID, Map<UUID, KillRecord>> killHistory = new HashMap<>();
     private final Set<UUID> pendingSecondWind = new HashSet<>();
@@ -97,7 +99,8 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         Player p = e.getPlayer(); ensureProfile(p);
         protectionUntil.put(p.getUniqueId(), System.currentTimeMillis() + getConfig().getLong("respawn-protection-seconds", 30) * 1000L);
         p.sendMessage(Component.text("Soulbound ", NamedTextColor.DARK_PURPLE).append(Component.text("• Âmes : " + getSouls(p.getUniqueId()) + "/" + maxSouls(), NamedTextColor.LIGHT_PURPLE)));
-        if (getSouls(p.getUniqueId()) == 1) applyLastStand(p);
+        if (getSouls(p.getUniqueId()) == 1 && lastStandDeadline.containsKey(p.getUniqueId())) applyLastStand(p);
+        applyComeback(p);
     }
 
     @EventHandler public void onQuit(PlayerQuitEvent e) { saveData(); }
@@ -107,7 +110,8 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         Bukkit.getScheduler().runTaskLater(this, () -> {
             protectionUntil.put(p.getUniqueId(), System.currentTimeMillis() + getConfig().getLong("respawn-protection-seconds", 30) * 1000L);
             soulLockUntil.put(p.getUniqueId(), System.currentTimeMillis() + getConfig().getLong("soul-lock-seconds", 600) * 1000L);
-            if (getSouls(p.getUniqueId()) == 1) applyLastStand(p);
+            if (getSouls(p.getUniqueId()) == 1 && lastStandDeadline.containsKey(p.getUniqueId())) applyLastStand(p);
+            applyComeback(p);
         }, 1L);
     }
 
@@ -119,6 +123,12 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         if (protectionUntil.getOrDefault(victim.getUniqueId(), 0L) > now ||
             attacker != null && protectionUntil.getOrDefault(attacker.getUniqueId(), 0L) > now) { e.setCancelled(true); return; }
         if (attacker == null || attacker.equals(victim)) return;
+        if (isSafeZone(victim.getLocation()) || isSafeZone(attacker.getLocation())) { e.setCancelled(true); return; }
+        if (has(victim, "dodge") && Math.random() < getConfig().getDouble("passives.dodge.chance", 0.12)) { e.setCancelled(true); victim.getWorld().spawnParticle(Particle.CLOUD, victim.getLocation(), 12, .4, .5, .4, .02); victim.sendMessage(Component.text("ESQUIVE !", NamedTextColor.AQUA)); return; }
+        if (has(attacker, "execute") && victim.getHealth() <= getConfig().getDouble("passives.execute.health-threshold", 4.0) && cooldownReady(attacker, "execute", 8)) e.setDamage(e.getDamage() * getConfig().getDouble("passives.execute.multiplier", 1.5));
+        if (has(attacker, "king_hunter") && getSouls(victim.getUniqueId()) > getSouls(attacker.getUniqueId())) e.setDamage(e.getDamage() * getConfig().getDouble("passives.king-hunter.multiplier", 1.15));
+        if (has(attacker, "death_mark")) victim.addPotionEffect(new PotionEffect(PotionEffectType.GLOWING, 60, 0, true, false));
+        if (has(attacker, "frenzy") && attacker.getHealth() <= attacker.getMaxHealth() * .5) e.setDamage(e.getDamage() * getConfig().getDouble("passives.frenzy.multiplier", 1.2));
         if (getSouls(victim.getUniqueId()) == 1 && lastStandDeadline.containsKey(victim.getUniqueId())) e.setDamage(e.getDamage() * getConfig().getDouble("last-stand.damage-multiplier", 1.15));
         if (has(victim, "thorns")) attacker.damage(getConfig().getDouble("passives.thorns.reflected-damage", 1.0), victim);
         if (has(attacker, "bleed")) {
@@ -129,7 +139,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
                 victim.damage(damage, attacker);
             }}.runTaskTimer(this, 20L, 20L);
         }
-        if (has(attacker, "lifesteal")) {
+        if (has(attacker, "blood_pact") && cooldownReady(attacker, "blood_pact", 45)) { attacker.setHealth(Math.min(attacker.getMaxHealth(), attacker.getHealth() + 4)); e.setDamage(e.getDamage() * 1.15); }\n        if (has(attacker, "lifesteal")) {
             double heal = getConfig().getDouble("passives.lifesteal.heal", 1.0);
             double max = Objects.requireNonNull(attacker.getAttribute(Attribute.MAX_HEALTH)).getValue();
             attacker.setHealth(Math.min(max, attacker.getHealth() + heal));
@@ -137,53 +147,60 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
     }
 
     @EventHandler public void onDeath(PlayerDeathEvent e) {
-        Player victim = e.getEntity(); Player killer = victim.getKiller();
-        UUID v = victim.getUniqueId(); int old = getSouls(v);
+        Player victim = e.getEntity();
+        Player killer = victim.getKiller();
+        UUID v = victim.getUniqueId();
+        int old = getSouls(v);
+        long now = System.currentTimeMillis();
+        boolean victimLocked = soulLockUntil.getOrDefault(v, 0L) > now;
         if (killer != null && !killer.equals(victim)) {
             UUID k = killer.getUniqueId();
-            long now = System.currentTimeMillis();
-            if (soulLockUntil.getOrDefault(k, 0L) > now || soulLockUntil.getOrDefault(v, 0L) > now) {
-                killer.sendMessage(Component.text("Âmes verrouillées après une mort : attends avant de gagner/perdre une âme.", NamedTextColor.RED));
-                return;
-            }
             Map<UUID, KillRecord> history = killHistory.computeIfAbsent(k, x -> new HashMap<>());
             KillRecord previous = history.get(v);
-            int count = previous == null || now - previous.time() > 86_400_000L ? 1 : previous.count() + 1;
+            long window = getConfig().getLong("anti-farm.repeat-kill-window-hours", 24) * 3_600_000L;
+            int count = previous == null || now - previous.time() > window ? 1 : previous.count() + 1;
             history.put(v, new KillRecord(count, now));
-            if (count > getConfig().getInt("anti-farm.max-kills-per-victim", 3)) {
-                killer.sendMessage(Component.text("Anti-farm : aucun gain supplémentaire sur ce joueur.", NamedTextColor.RED));
-                return;
-            }
-            int killerSoulsBefore = getSouls(k);
+            boolean farmBlocked = count > getConfig().getInt("anti-farm.max-kills-per-victim", 3);
+            boolean killerLocked = soulLockUntil.getOrDefault(k, 0L) > now;
             boolean revenge = old == 1 && lastStandDeadline.containsKey(v) && k.equals(lastStandMarkedBy.get(v));
+            int killerBefore = getSouls(k);
+
             if (old > 1) {
                 souls.put(v, old - 1);
                 removeLastPassive(v);
-            }
-            int gained;
-            if (revenge) {
-                // The player who put them into Last Stand is worth exactly two souls.
-                gained = getConfig().getInt("last-stand.revenge-souls", 2);
-                lastStandDeadline.remove(v);
-                lastStandMarkedBy.remove(v);
-            } else {
-                gained = 1;
-                if (killerSoulsBefore < old) gained += getConfig().getInt("rewards.kill-higher-souls-bonus", 1);
-                if (old == 1) gained += getConfig().getInt("rewards.kill-one-soul-bonus", 1);
-            }
-            int before = getSouls(k);
-            souls.put(k, Math.min(maxSouls(), before + gained));
-            lastKill.put(k, now);
-            lastStandDeadline.remove(k);
-            killer.sendMessage(Component.text("+" + (getSouls(k) - before) + " âme(s) ! Total : " + getSouls(k), NamedTextColor.GREEN));
+                if (getSouls(v) == 1 && !lastStandDeadline.containsKey(v)) {
+                    lastStandMarkedBy.put(v, k);
+                    beginLastStand(victim);
+                }
+            } else souls.put(v, 1);
+
+            int gained = 0;
+            if (!victimLocked && !killerLocked && !farmBlocked) {
+                if (revenge) gained = getConfig().getInt("last-stand.revenge-souls", 2);
+                else {
+                    gained = 1;
+                    if (killerBefore < old) gained += getConfig().getInt("rewards.kill-higher-souls-bonus", 1);
+                    if (old == 1) gained += getConfig().getInt("rewards.kill-one-soul-bonus", 1);
+                }
+                int actual = Math.min(maxSouls(), killerBefore + gained) - killerBefore;
+                souls.put(k, killerBefore + actual);
+                if (revenge) { lastStandDeadline.remove(v); lastStandMarkedBy.remove(v); }
+                lastKill.put(k, now);
+                lastStandDeadline.remove(k);
+                killer.sendMessage(Component.text("+" + actual + " âme(s) ! Total : " + getSouls(k), NamedTextColor.GREEN));
+                if (actual > 0) killer.playSound(killer.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1f, 1.3f);
+            } else if (farmBlocked) killer.sendMessage(Component.text("Anti-farm : aucun gain sur ce joueur pour le moment.", NamedTextColor.RED));
+            else if (victimLocked || killerLocked) killer.sendMessage(Component.text("Verrou d'âmes actif : aucun transfert pour ce kill.", NamedTextColor.RED));
+
             victim.sendMessage(Component.text("Tu as perdu une âme. Total : " + getSouls(v), NamedTextColor.RED));
-            if (getSouls(v) == 1) beginLastStand(victim);
-            if (getSouls(k) > before) killer.playSound(killer.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1f, 1.3f);
+            if (getSouls(v) == 1 && !lastStandDeadline.containsKey(v)) beginLastStand(victim);
         } else {
-            if (old > 1) { souls.put(v, old - 1); removeLastPassive(v); }
-            else souls.put(v, 1);
+            if (old > 1) {
+                souls.put(v, old - 1);
+                removeLastPassive(v);
+                if (getSouls(v) == 1 && !lastStandDeadline.containsKey(v)) beginLastStand(victim);
+            } else souls.put(v, 1);
             victim.sendMessage(Component.text("Mort PvE : une âme est détruite. Total : " + getSouls(v), NamedTextColor.RED));
-            if (getSouls(v) == 1) beginLastStand(victim);
         }
         saveData();
     }
@@ -199,7 +216,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         saveData();
     }
 
-    private void applyLastStand(Player p) {
+    private void applyComeback(Player p) {\n        if (getSouls(p.getUniqueId()) <= getConfig().getInt("comeback.low-soul-threshold", 2)) {\n            p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 20 * 60 * 10, 0, true, false));\n            if (getSouls(p.getUniqueId()) == 1) p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 20 * 60 * 10, 0, true, false));\n        }\n    }\n\n    private boolean isSafeZone(Location l) {\n        if (!getConfig().getBoolean("safe-spawn.enabled", true)) return false;\n        String world = getConfig().getString("safe-spawn.world", "world");\n        if (l.getWorld() == null || !l.getWorld().getName().equalsIgnoreCase(world)) return false;\n        double dx = l.getX() - getConfig().getDouble("safe-spawn.x", 0);\n        double dz = l.getZ() - getConfig().getDouble("safe-spawn.z", 0);\n        double r = getConfig().getDouble("safe-spawn.radius", 100);\n        return dx * dx + dz * dz <= r * r;\n    }\n\n    private boolean cooldownReady(Player p, String id, int seconds) {\n        long now = System.currentTimeMillis(); String key = id + ":" + p.getUniqueId();\n        long until = lastSpecial.getOrDefault(UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)), 0L);\n        if (until > now) return false;\n        lastSpecial.put(UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)), now + seconds * 1000L); return true;\n    }\n\n    private void applyLastStand(Player p) {
         p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 20 * 60 * 60, getConfig().getInt("last-stand.speed-amplifier", 0), true, false));
     }
 
@@ -253,7 +270,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
 
     private void openMenu(Player p) {
         ensureProfile(p);
-        Inventory inv = Bukkit.createInventory(null, 27, Component.text("Âmes • Bonus", NamedTextColor.DARK_PURPLE));
+        Inventory inv = Bukkit.createInventory(null, 54, Component.text("Âmes • Bonus", NamedTextColor.DARK_PURPLE));
         ItemStack info = item(Material.SOUL_LANTERN, "Âmes : " + getSouls(p.getUniqueId()) + "/" + maxSouls(), List.of("Chaque âme au-dessus de 3 débloque un choix.", "Tes bonus les plus récents partent en premier."));
         inv.setItem(4, info);
         String[] choices = {"lifesteal", "thorns", "second_wind", "bleed", "dash", "double_jump", "tracker", "death_mark"};
@@ -290,7 +307,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         owned.add(key); p.sendMessage(Component.text("Bonus débloqué : " + key, NamedTextColor.GREEN)); p.closeInventory(); saveData();
     }
 
-    @EventHandler public void onMove(PlayerMoveEvent e) {
+    @EventHandler public void onToggleFlight(PlayerToggleFlightEvent e) {\n        Player p = e.getPlayer();\n        if (has(p, "double_jump") && !p.isOnGround()) { e.setCancelled(true); p.setFlying(false); p.setAllowFlight(false); Vector v = p.getVelocity(); v.setY(getConfig().getDouble("passives.double-jump.power", .75)); p.setVelocity(v); p.getWorld().spawnParticle(Particle.CLOUD, p.getLocation(), 16, .4, .2, .4, .03); }\n    }\n\n    @EventHandler public void onGround(PlayerMoveEvent e) { if (e.getPlayer().isOnGround() && has(e.getPlayer(), "double_jump")) e.getPlayer().setAllowFlight(true); }\n\n    @EventHandler public void onMove(PlayerMoveEvent e) {
         if (e.getTo() == null || e.getFrom().getBlockX() == e.getTo().getBlockX() &&
                 e.getFrom().getBlockY() == e.getTo().getBlockY() && e.getFrom().getBlockZ() == e.getTo().getBlockZ()) return;
         Player p = e.getPlayer();
