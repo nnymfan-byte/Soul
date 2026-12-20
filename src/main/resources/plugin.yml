@@ -1,0 +1,17 @@
+name: Soulbound
+version: 1.0.0
+main: com.nymfan.soulbound.SoulboundPlugin
+api-version: '1.21'
+author: nymfan
+description: Soul-based PvP progression for Paper.
+commands:
+  souls:
+    description: View souls, choose passives, and check your status.
+    usage: /souls [top|info]
+  souladmin:
+    description: Administer Soulbound player souls.
+    usage: /souladmin <set|add|reset> <player> [amount]
+    permission: soulbound.admin
+permissions:
+  soulbound.admin:
+    default: op
