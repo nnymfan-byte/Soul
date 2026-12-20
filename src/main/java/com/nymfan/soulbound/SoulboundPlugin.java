@@ -27,6 +27,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
     private final Map<UUID, Integer> souls = new HashMap<>();
     private final Map<UUID, Long> lastKill = new HashMap<>();
     private final Map<UUID, Long> lastStandDeadline = new HashMap<>();
+    private final Map<UUID, UUID> lastStandMarkedBy = new HashMap<>();
     private final Map<UUID, Long> protectionUntil = new HashMap<>();
     private final Map<UUID, Long> soulLockUntil = new HashMap<>();
     private final Map<UUID, Long> lastSecondWind = new HashMap<>();
@@ -64,6 +65,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         for (UUID id : passives.keySet()) data.set("players." + id + ".passives", passives.get(id));
         for (UUID id : lastKill.keySet()) data.set("players." + id + ".last-kill", lastKill.get(id));
         for (UUID id : lastStandDeadline.keySet()) data.set("players." + id + ".last-stand-deadline", lastStandDeadline.get(id));
+        for (UUID id : lastStandMarkedBy.keySet()) data.set("players." + id + ".last-stand-marked-by", lastStandMarkedBy.get(id).toString());
         try { data.save(new java.io.File(getDataFolder(), "players.yml")); }
         catch (Exception ex) { getLogger().severe("Could not save players.yml: " + ex.getMessage()); }
     }
@@ -81,6 +83,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
                 passives.put(id, data.getStringList("players." + key + ".passives"));
                 if (data.contains("players." + key + ".last-kill")) lastKill.put(id, data.getLong("players." + key + ".last-kill"));
                 if (data.contains("players." + key + ".last-stand-deadline")) lastStandDeadline.put(id, data.getLong("players." + key + ".last-stand-deadline"));
+                if (data.contains("players." + key + ".last-stand-marked-by")) lastStandMarkedBy.put(id, UUID.fromString(data.getString("players." + key + ".last-stand-marked-by")));
             } catch (IllegalArgumentException ignored) {}
         }
     }
@@ -151,17 +154,23 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
                 killer.sendMessage(Component.text("Anti-farm : aucun gain supplémentaire sur ce joueur.", NamedTextColor.RED));
                 return;
             }
+            int killerSoulsBefore = getSouls(k);
+            boolean revenge = old == 1 && lastStandDeadline.containsKey(v) && k.equals(lastStandMarkedBy.get(v));
             if (old > 1) {
                 souls.put(v, old - 1);
                 removeLastPassive(v);
             }
-            int gained = 1;
-            if (old == 1 && lastStandDeadline.containsKey(v)) {
+            int gained;
+            if (revenge) {
+                // The player who put them into Last Stand is worth exactly two souls.
                 gained = getConfig().getInt("last-stand.revenge-souls", 2);
                 lastStandDeadline.remove(v);
+                lastStandMarkedBy.remove(v);
+            } else {
+                gained = 1;
+                if (killerSoulsBefore < old) gained += getConfig().getInt("rewards.kill-higher-souls-bonus", 1);
+                if (old == 1) gained += getConfig().getInt("rewards.kill-one-soul-bonus", 1);
             }
-            if (getSouls(k) < getSouls(v)) gained += getConfig().getInt("rewards.kill-higher-souls-bonus", 1);
-            if (old == 1) gained += getConfig().getInt("rewards.kill-one-soul-bonus", 1);
             int before = getSouls(k);
             souls.put(k, Math.min(maxSouls(), before + gained));
             lastKill.put(k, now);
@@ -182,6 +191,8 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
     private void beginLastStand(Player p) {
         long deadline = System.currentTimeMillis() + getConfig().getLong("last-stand-hours", 24) * 3_600_000L;
         lastStandDeadline.put(p.getUniqueId(), deadline);
+        Player recentAttacker = p.getKiller();
+        if (recentAttacker != null) lastStandMarkedBy.put(p.getUniqueId(), recentAttacker.getUniqueId());
         applyLastStand(p);
         p.sendMessage(Component.text("LAST STAND ! Tu n'as plus qu'une âme. Fais un kill dans les prochaines 24 h ou tu perdras tes bonus et subiras une pénalité.", NamedTextColor.RED));
         Bukkit.broadcast(Component.text(p.getName() + " est en LAST STAND !", NamedTextColor.GOLD));
@@ -219,7 +230,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
             for (UUID id : new ArrayList<>(lastStandDeadline.keySet())) {
                 if (lastStandDeadline.get(id) <= now) {
                     Player p = Bukkit.getPlayer(id);
-                    lastStandDeadline.remove(id); passives.remove(id);
+                    lastStandDeadline.remove(id); lastStandMarkedBy.remove(id); passives.remove(id);
                     if (p != null) {
                         p.sendMessage(Component.text("LAST STAND échoué : tous tes bonus sont perdus.", NamedTextColor.RED));
                         p.addPotionEffect(new PotionEffect(PotionEffectType.WEAKNESS, 20 * 60 * 30, 0));
@@ -327,7 +338,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
             Player target = Bukkit.getPlayerExact(args[1]);
             if (target == null) { sender.sendMessage("Joueur introuvable ou hors ligne."); return true; }
             ensureProfile(target);
-            if (args[0].equalsIgnoreCase("reset")) { souls.put(target.getUniqueId(), getConfig().getInt("starting-souls", 3)); passives.remove(target.getUniqueId()); lastStandDeadline.remove(target.getUniqueId()); }
+            if (args[0].equalsIgnoreCase("reset")) { souls.put(target.getUniqueId(), getConfig().getInt("starting-souls", 3)); passives.remove(target.getUniqueId()); lastStandDeadline.remove(target.getUniqueId()); lastStandMarkedBy.remove(target.getUniqueId()); }
             else if (args.length >= 3) {
                 int amount; try { amount = Integer.parseInt(args[2]); } catch (NumberFormatException ex) { sender.sendMessage("Nombre invalide."); return true; }
                 if (args[0].equalsIgnoreCase("set")) souls.put(target.getUniqueId(), Math.max(1, Math.min(maxSouls(), amount)));
