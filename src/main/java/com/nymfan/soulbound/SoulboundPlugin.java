@@ -185,6 +185,11 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         int old = getSouls(v);
         long now = System.currentTimeMillis();
         boolean victimLocked = soulLockUntil.getOrDefault(v, 0L) > now;
+        if (victimLocked) {
+            victim.sendMessage(Component.text("Ton âme est verrouillée : aucune âme ne peut être perdue pendant cette protection.", NamedTextColor.AQUA));
+            saveData();
+            return;
+        }
         if (killer != null && !killer.equals(victim)) {
             UUID k = killer.getUniqueId();
             Map<UUID, KillRecord> history = killHistory.computeIfAbsent(k, x -> new HashMap<>());
