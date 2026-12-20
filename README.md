@@ -1,38 +1,64 @@
 # Soulbound
 
-A Paper plugin for a competitive PvP SMP where players fight over souls.
+Soulbound is a Paper 1.21.11 PvP progression plugin built around souls, risk, and comeback mechanics.
+
+## Requirements
+- Paper 1.21.11
+- Java 21
 
 ## Build
-- Java 21
-- Maven
-- Paper API 1.21.11
-
-Run `mvn clean package`. The plugin jar is created in `target/soulbound-1.0.0.jar`.
+Run `mvn clean package`. The plugin JAR is created at `target/soulbound-1.0.0.jar`.
 
 ## Install
-1. Build the project.
-2. Put the jar in the server's `plugins` folder.
-3. Start the server once to generate `config.yml`.
-4. Restart after editing configuration.
+1. Place the JAR in the server's `plugins` folder.
+2. Start the server to generate `plugins/Soulbound/config.yml`.
+3. Stop the server and adjust the configuration if needed.
+4. Start the server again.
 
-## Commands
+## Player commands
 - `/souls` — open the passive selection menu.
-- `/souls info` — show your soul count, bonuses, and Last Stand timer.
-- `/souls top` — show the soul leaderboard.
+- `/souls info` — show your soul count, selected passives, and Last Stand status.
+- `/souls top` — show the top 10 players by souls.
+
+## Admin commands
 - `/souladmin set <player> <amount>`
 - `/souladmin add <player> <amount>`
 - `/souladmin reset <player>`
 
-## V1 rules
-- Players start with 3 souls; the default cap is 8.
-- PvP deaths transfer a soul to the killer. PvE deaths destroy one.
-- A player cannot be reduced below 1 soul.
-- Reaching 1 soul triggers a 24-hour Last Stand.
-- Passive choices are unlocked as soul count rises; the most recently selected passive is removed first when a soul is lost.
-- The leading soul holder is marked with particles and has their coordinates announced periodically.
-- Includes repeat-kill protection, respawn protection, a post-death soul lock, inactivity decay, and admin management.
+Requires the `soulbound.admin` permission (operators by default).
 
-Gameplay values can be changed in `plugins/Soulbound/config.yml`.
+## Default rules
+- New players start with 3 souls; the default maximum is 8 and the minimum is 1.
+- A PvP death removes one soul from the victim and transfers a soul reward to the killer, subject to anti-farm and soul-lock rules.
+- A PvE death destroys one soul.
+- Losing souls removes the most recently selected passive first.
+- Reaching 1 soul starts a 24-hour Last Stand. A successful kill can trigger the comeback/revenge reward; expiry removes all selected passives and applies a penalty.
+- The player with the most souls is periodically announced as the target, with their world and coordinates; soul particles mark the target in-world.
+- Protection after joining/respawning, a post-death soul lock, repeat-kill limits, inactivity decay, low-soul comeback effects, and a configurable safe spawn zone are included.
 
-## Important V1 notes
-This is the first playable foundation. The passive menu currently contains the V1 set of selectable passives; some advanced passives (for example, tracker/death-mark and double-jump) are menu entries reserved for their next implementation pass. Last Stand expiry applies a weakness/slowness penalty and clears passives; the soul floor remains 1.
+## Passive abilities
+The current selectable passive set is:
+- Lifesteal
+- Thorns
+- Second Wind
+- Bleed
+- Dash
+- Double Jump
+- Tracker
+- Death Mark
+- Execute
+- King Hunter
+- Dodge
+- Frenzy
+- Blood Pact
+- Bonus Steal
+
+Passive slots unlock as souls are gained above the starting 3. Each passive has its own trigger and/or cooldown; balance values are in `config.yml`.
+
+## Configuration notes
+- By default, the safe zone is centered on the world's actual spawn point. Set `safe-spawn.use-world-spawn: false` to use the configured `x` and `z` coordinates instead.
+- The default target announcement interval is 30 seconds.
+- Soul decay is enabled by default after 3 days without a kill; tune or disable it in `config.yml`.
+
+## Testing status
+The GitHub Actions build verifies that the project compiles and packages. It does not replace in-game testing on the exact Paper server build and configuration you use.
