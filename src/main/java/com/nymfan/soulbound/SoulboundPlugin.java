@@ -7,7 +7,8 @@ import org.bukkit.attribute.Attribute;
 import org.bukkit.command.*;
 import org.bukkit.entity.Player;
 import org.bukkit.event.*;
-import org.bukkit.event.entity.EntityDamageByEntityEvent;\nimport org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.*;
 import org.bukkit.event.player.*;
@@ -139,7 +140,8 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
                 victim.damage(damage, attacker);
             }}.runTaskTimer(this, 20L, 20L);
         }
-        if (has(attacker, "blood_pact") && cooldownReady(attacker, "blood_pact", 45)) { attacker.setHealth(Math.min(attacker.getMaxHealth(), attacker.getHealth() + 4)); e.setDamage(e.getDamage() * 1.15); }\n        if (has(attacker, "lifesteal")) {
+        if (has(attacker, "blood_pact") && cooldownReady(attacker, "blood_pact", 45)) { attacker.setHealth(Math.min(attacker.getMaxHealth(), attacker.getHealth() + 4)); e.setDamage(e.getDamage() * 1.15); }
+        if (has(attacker, "lifesteal")) {
             double heal = getConfig().getDouble("passives.lifesteal.heal", 1.0);
             double max = Objects.requireNonNull(attacker.getAttribute(Attribute.MAX_HEALTH)).getValue();
             attacker.setHealth(Math.min(max, attacker.getHealth() + heal));
@@ -216,7 +218,31 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         saveData();
     }
 
-    private void applyComeback(Player p) {\n        if (getSouls(p.getUniqueId()) <= getConfig().getInt("comeback.low-soul-threshold", 2)) {\n            p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 20 * 60 * 10, 0, true, false));\n            if (getSouls(p.getUniqueId()) == 1) p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 20 * 60 * 10, 0, true, false));\n        }\n    }\n\n    private boolean isSafeZone(Location l) {\n        if (!getConfig().getBoolean("safe-spawn.enabled", true)) return false;\n        String world = getConfig().getString("safe-spawn.world", "world");\n        if (l.getWorld() == null || !l.getWorld().getName().equalsIgnoreCase(world)) return false;\n        double dx = l.getX() - getConfig().getDouble("safe-spawn.x", 0);\n        double dz = l.getZ() - getConfig().getDouble("safe-spawn.z", 0);\n        double r = getConfig().getDouble("safe-spawn.radius", 100);\n        return dx * dx + dz * dz <= r * r;\n    }\n\n    private boolean cooldownReady(Player p, String id, int seconds) {\n        long now = System.currentTimeMillis(); String key = id + ":" + p.getUniqueId();\n        long until = lastSpecial.getOrDefault(UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)), 0L);\n        if (until > now) return false;\n        lastSpecial.put(UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)), now + seconds * 1000L); return true;\n    }\n\n    private void applyLastStand(Player p) {
+    private void applyComeback(Player p) {
+        if (getSouls(p.getUniqueId()) <= getConfig().getInt("comeback.low-soul-threshold", 2)) {
+            p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 20 * 60 * 10, 0, true, false));
+            if (getSouls(p.getUniqueId()) == 1) p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 20 * 60 * 10, 0, true, false));
+        }
+    }
+
+    private boolean isSafeZone(Location l) {
+        if (!getConfig().getBoolean("safe-spawn.enabled", true)) return false;
+        String world = getConfig().getString("safe-spawn.world", "world");
+        if (l.getWorld() == null || !l.getWorld().getName().equalsIgnoreCase(world)) return false;
+        double dx = l.getX() - getConfig().getDouble("safe-spawn.x", 0);
+        double dz = l.getZ() - getConfig().getDouble("safe-spawn.z", 0);
+        double r = getConfig().getDouble("safe-spawn.radius", 100);
+        return dx * dx + dz * dz <= r * r;
+    }
+
+    private boolean cooldownReady(Player p, String id, int seconds) {
+        long now = System.currentTimeMillis(); String key = id + ":" + p.getUniqueId();
+        long until = lastSpecial.getOrDefault(UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)), 0L);
+        if (until > now) return false;
+        lastSpecial.put(UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)), now + seconds * 1000L); return true;
+    }
+
+    private void applyLastStand(Player p) {
         p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 20 * 60 * 60, getConfig().getInt("last-stand.speed-amplifier", 0), true, false));
     }
 
@@ -323,7 +349,14 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         owned.add(key); p.sendMessage(Component.text("Bonus débloqué : " + key, NamedTextColor.GREEN)); p.closeInventory(); saveData();
     }
 
-    @EventHandler public void onToggleFlight(PlayerToggleFlightEvent e) {\n        Player p = e.getPlayer();\n        if (has(p, "double_jump") && !p.isOnGround()) { e.setCancelled(true); p.setFlying(false); p.setAllowFlight(false); Vector v = p.getVelocity(); v.setY(getConfig().getDouble("passives.double-jump.power", .75)); p.setVelocity(v); p.getWorld().spawnParticle(Particle.CLOUD, p.getLocation(), 16, .4, .2, .4, .03); }\n    }\n\n    @EventHandler public void onGround(PlayerMoveEvent e) { if (e.getPlayer().isOnGround() && has(e.getPlayer(), "double_jump")) e.getPlayer().setAllowFlight(true); }\n\n    @EventHandler public void onMove(PlayerMoveEvent e) {
+    @EventHandler public void onToggleFlight(PlayerToggleFlightEvent e) {
+        Player p = e.getPlayer();
+        if (has(p, "double_jump") && !p.isOnGround()) { e.setCancelled(true); p.setFlying(false); p.setAllowFlight(false); Vector v = p.getVelocity(); v.setY(getConfig().getDouble("passives.double-jump.power", .75)); p.setVelocity(v); p.getWorld().spawnParticle(Particle.CLOUD, p.getLocation(), 16, .4, .2, .4, .03); }
+    }
+
+    @EventHandler public void onGround(PlayerMoveEvent e) { if (e.getPlayer().isOnGround() && has(e.getPlayer(), "double_jump")) e.getPlayer().setAllowFlight(true); }
+
+    @EventHandler public void onMove(PlayerMoveEvent e) {
         if (e.getTo() == null || e.getFrom().getBlockX() == e.getTo().getBlockX() &&
                 e.getFrom().getBlockY() == e.getTo().getBlockY() && e.getFrom().getBlockZ() == e.getTo().getBlockZ()) return;
         Player p = e.getPlayer();
