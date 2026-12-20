@@ -26,6 +26,8 @@ safe-spawn:
   x: 0
   z: 0
   radius: 100
+comeback:
+  low-soul-threshold: 2
 passives:
   lifesteal:
     heal: 1.0
@@ -40,13 +42,6 @@ passives:
   dash:
     cooldown-seconds: 12
     power: 1.4
-
-# Comeback protection for players near elimination.
-comeback:
-  low-soul-threshold: 2
-
-# Additional passive tuning.
-passives:
   execute:
     health-threshold: 4.0
     multiplier: 1.5
