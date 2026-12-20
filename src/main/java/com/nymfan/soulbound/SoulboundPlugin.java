@@ -69,6 +69,13 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         for (UUID id : lastKill.keySet()) data.set("players." + id + ".last-kill", lastKill.get(id));
         for (UUID id : lastStandDeadline.keySet()) data.set("players." + id + ".last-stand-deadline", lastStandDeadline.get(id));
         for (UUID id : lastStandMarkedBy.keySet()) data.set("players." + id + ".last-stand-marked-by", lastStandMarkedBy.get(id).toString());
+        for (UUID id : protectionUntil.keySet()) data.set("players." + id + ".protection-until", protectionUntil.get(id));
+        for (UUID id : soulLockUntil.keySet()) data.set("players." + id + ".soul-lock-until", soulLockUntil.get(id));
+        for (UUID killer : killHistory.keySet()) for (var entry : killHistory.get(killer).entrySet()) {
+            String base = "kill-history." + killer + "." + entry.getKey();
+            data.set(base + ".count", entry.getValue().count());
+            data.set(base + ".time", entry.getValue().time());
+        }
         try { data.save(new java.io.File(getDataFolder(), "players.yml")); }
         catch (Exception ex) { getLogger().severe("Could not save players.yml: " + ex.getMessage()); }
     }
@@ -87,8 +94,22 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
                 if (data.contains("players." + key + ".last-kill")) lastKill.put(id, data.getLong("players." + key + ".last-kill"));
                 if (data.contains("players." + key + ".last-stand-deadline")) lastStandDeadline.put(id, data.getLong("players." + key + ".last-stand-deadline"));
                 if (data.contains("players." + key + ".last-stand-marked-by")) lastStandMarkedBy.put(id, UUID.fromString(data.getString("players." + key + ".last-stand-marked-by")));
+                if (data.contains("players." + key + ".protection-until")) protectionUntil.put(id, data.getLong("players." + key + ".protection-until"));
+                if (data.contains("players." + key + ".soul-lock-until")) soulLockUntil.put(id, data.getLong("players." + key + ".soul-lock-until"));
             } catch (IllegalArgumentException ignored) {}
         }
+        var history = data.getConfigurationSection("kill-history");
+        if (history != null) for (String killerKey : history.getKeys(false)) try {
+            UUID killer = UUID.fromString(killerKey);
+            Map<UUID, KillRecord> records = new HashMap<>();
+            var victims = history.getConfigurationSection(killerKey);
+            if (victims != null) for (String victimKey : victims.getKeys(false)) try {
+                UUID victim = UUID.fromString(victimKey);
+                String base = "kill-history." + killerKey + "." + victimKey;
+                records.put(victim, new KillRecord(data.getInt(base + ".count"), data.getLong(base + ".time")));
+            } catch (IllegalArgumentException ignored) {}
+            killHistory.put(killer, records);
+        } catch (IllegalArgumentException ignored) {}
     }
 
     private void ensureProfile(Player p) {
@@ -197,6 +218,18 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
                 lastStandDeadline.remove(k);
                 killer.sendMessage(Component.text("+" + actual + " âme(s) ! Total : " + getSouls(k), NamedTextColor.GREEN));
                 if (actual > 0) killer.playSound(killer.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1f, 1.3f);
+                if (actual > 0 && has(killer, "bonus_steal") && cooldownReady(killer, "bonus_steal", 180)) {
+                    List<String> victimChoices = passives.get(v);
+                    if (victimChoices != null && !victimChoices.isEmpty()) {
+                        String stolen = victimChoices.remove(victimChoices.size() - 1);
+                        List<String> killerChoices = passives.computeIfAbsent(k, x -> new ArrayList<>());
+                        int slots = Math.max(0, getSouls(k) - 3);
+                        if (!killerChoices.contains(stolen) && killerChoices.size() < slots) {
+                            killerChoices.add(stolen);
+                            killer.sendMessage(Component.text("Bonus volé : " + stolen, NamedTextColor.GOLD));
+                        }
+                    }
+                }
             } else if (farmBlocked) killer.sendMessage(Component.text("Anti-farm : aucun gain sur ce joueur pour le moment.", NamedTextColor.RED));
             else if (victimLocked || killerLocked) killer.sendMessage(Component.text("Verrou d'âmes actif : aucun transfert pour ce kill.", NamedTextColor.RED));
 
