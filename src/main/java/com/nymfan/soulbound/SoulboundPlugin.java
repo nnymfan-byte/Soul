@@ -125,6 +125,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         protectionUntil.put(p.getUniqueId(), System.currentTimeMillis() + getConfig().getLong("respawn-protection-seconds", 30) * 1000L);
         p.sendMessage(Component.text("Soulbound ", NamedTextColor.DARK_PURPLE).append(Component.text("• Âmes : " + getSouls(p.getUniqueId()) + "/" + maxSouls(), NamedTextColor.LIGHT_PURPLE)));
         if (getSouls(p.getUniqueId()) == 1 && lastStandDeadline.getOrDefault(p.getUniqueId(), 0L) > System.currentTimeMillis()) applyLastStand(p);
+        if (lastStandFailed.contains(p.getUniqueId())) applyLastStandPenalty(p);
         applyComeback(p);
     }
 
@@ -259,7 +260,8 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         long deadline = System.currentTimeMillis() + getConfig().getLong("last-stand-hours", 24) * 3_600_000L;
         lastStandDeadline.put(p.getUniqueId(), deadline);
         applyLastStand(p);
-        p.sendMessage(Component.text("LAST STAND ! Tu n'as plus qu'une âme. Fais un kill dans les prochaines 24 h ou tu perdras tes bonus et subiras une pénalité.", NamedTextColor.RED));
+        long hours = getConfig().getLong("last-stand-hours", 24);
+        p.sendMessage(Component.text("LAST STAND ! Tu n'as plus qu'une âme. Fais un kill dans les prochaines " + hours + " h ou tu perdras tes bonus et subiras une pénalité.", NamedTextColor.RED));
         Bukkit.broadcast(Component.text(p.getName() + " est en LAST STAND !", NamedTextColor.GOLD));
         saveData();
     }
@@ -275,8 +277,11 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         if (!getConfig().getBoolean("safe-spawn.enabled", true)) return false;
         String world = getConfig().getString("safe-spawn.world", "world");
         if (l.getWorld() == null || !l.getWorld().getName().equalsIgnoreCase(world)) return false;
-        double dx = l.getX() - getConfig().getDouble("safe-spawn.x", 0);
-        double dz = l.getZ() - getConfig().getDouble("safe-spawn.z", 0);
+        Location spawn = l.getWorld().getSpawnLocation();
+        double centerX = getConfig().getBoolean("safe-spawn.use-world-spawn", true) ? spawn.getX() : getConfig().getDouble("safe-spawn.x", spawn.getX());
+        double centerZ = getConfig().getBoolean("safe-spawn.use-world-spawn", true) ? spawn.getZ() : getConfig().getDouble("safe-spawn.z", spawn.getZ());
+        double dx = l.getX() - centerX;
+        double dz = l.getZ() - centerZ;
         double r = getConfig().getDouble("safe-spawn.radius", 100);
         return dx * dx + dz * dz <= r * r;
     }
@@ -290,6 +295,11 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
 
     private void applyLastStand(Player p) {
         p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 20 * 60 * 60, getConfig().getInt("last-stand.speed-amplifier", 0), true, false));
+    }
+
+    private void applyLastStandPenalty(Player p) {
+        p.addPotionEffect(new PotionEffect(PotionEffectType.WEAKNESS, 20 * 60 * 30, 0, true, false));
+        p.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 20 * 60 * 5, 0, true, false));
     }
 
     private void removeLastPassive(UUID id) {
@@ -322,8 +332,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
                     lastStandDeadline.remove(id); lastStandMarkedBy.remove(id); lastStandFailed.add(id); passives.remove(id);
                     if (p != null) {
                         p.sendMessage(Component.text("LAST STAND échoué : tous tes bonus sont perdus.", NamedTextColor.RED));
-                        p.addPotionEffect(new PotionEffect(PotionEffectType.WEAKNESS, 20 * 60 * 30, 0));
-                        p.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 20 * 60 * 5, 0));
+                        applyLastStandPenalty(p);
                     }
                 }
             }
