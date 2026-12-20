@@ -22,6 +22,7 @@ rewards:
   kill-one-soul-bonus: 1
 safe-spawn:
   enabled: true
+  use-world-spawn: true
   world: world
   x: 0
   z: 0
