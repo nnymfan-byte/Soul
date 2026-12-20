@@ -7,7 +7,7 @@ import org.bukkit.attribute.Attribute;
 import org.bukkit.command.*;
 import org.bukkit.entity.Player;
 import org.bukkit.event.*;
-import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;\nimport org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.*;
 import org.bukkit.event.player.*;
@@ -291,6 +291,22 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
         ItemStack stack = new ItemStack(mat); ItemMeta meta = stack.getItemMeta();
         meta.displayName(Component.text(name, NamedTextColor.LIGHT_PURPLE));
         meta.lore(lore.stream().map(s -> Component.text(s, NamedTextColor.GRAY)).toList()); stack.setItemMeta(meta); return stack;
+    }
+
+    @EventHandler public void onTrackerUse(PlayerInteractEvent e) {
+        Player p = e.getPlayer();
+        if (!has(p, "tracker") || e.getItem() == null || e.getItem().getType() != Material.COMPASS) return;
+        int highest = souls.values().stream().max(Integer::compareTo).orElse(0);
+        Player target = Bukkit.getOnlinePlayers().stream()
+                .filter(x -> !x.equals(p) && getSouls(x.getUniqueId()) == highest)
+                .min(Comparator.comparingDouble(x -> x.getLocation().distanceSquared(p.getLocation())))
+                .orElse(null);
+        if (target == null) { p.sendMessage(Component.text("Aucune cible connectée.", NamedTextColor.GRAY)); return; }
+        if (p.getWorld().equals(target.getWorld())) {
+            p.setCompassTarget(target.getLocation());
+            p.sendMessage(Component.text("Boussole liée à la cible : " + target.getName(), NamedTextColor.AQUA));
+        } else p.sendMessage(Component.text("La cible est dans une autre dimension : " + target.getWorld().getName(), NamedTextColor.RED));
+        e.setCancelled(true);
     }
 
     @EventHandler public void onMenu(InventoryClickEvent e) {
