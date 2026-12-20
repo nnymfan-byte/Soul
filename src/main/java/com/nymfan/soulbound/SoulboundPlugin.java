@@ -218,7 +218,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
                 souls.put(k, killerBefore + actual);
                 if (revenge) { lastStandDeadline.remove(v); lastStandMarkedBy.remove(v); }
                 lastKill.put(k, now);
-                lastStandDeadline.remove(k);
+                lastStandDeadline.remove(k); lastStandMarkedBy.remove(k);
                 killer.sendMessage(Component.text("+" + actual + " âme(s) ! Total : " + getSouls(k), NamedTextColor.GREEN));
                 if (actual > 0) killer.playSound(killer.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1f, 1.3f);
                 if (actual > 0 && has(killer, "bonus_steal") && cooldownReady(killer, "bonus_steal", 180)) {
@@ -242,7 +242,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
             if (old > 1) {
                 souls.put(v, old - 1);
                 removeLastPassive(v);
-                if (getSouls(v) == 1 && !lastStandDeadline.containsKey(v)) beginLastStand(victim);
+                if (getSouls(v) == 1 && !lastStandDeadline.containsKey(v) && !lastStandFailed.contains(v)) beginLastStand(victim);
             } else souls.put(v, 1);
             victim.sendMessage(Component.text("Mort PvE : une âme est détruite. Total : " + getSouls(v), NamedTextColor.RED));
         }
