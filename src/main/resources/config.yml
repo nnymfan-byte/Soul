@@ -1,0 +1,42 @@
+# Soulbound core settings
+starting-souls: 3
+maximum-souls: 8
+minimum-souls: 1
+last-stand-hours: 24
+target-reveal-interval-seconds: 30
+soul-decay:
+  enabled: true
+  inactive-days: 3
+  interval-hours: 24
+anti-farm:
+  max-kills-per-victim: 3
+  repeat-kill-window-hours: 24
+respawn-protection-seconds: 30
+soul-lock-seconds: 600
+last-stand:
+  damage-multiplier: 1.15
+  speed-amplifier: 0
+  revenge-souls: 2
+rewards:
+  kill-higher-souls-bonus: 1
+  kill-one-soul-bonus: 1
+safe-spawn:
+  enabled: true
+  world: world
+  x: 0
+  z: 0
+  radius: 100
+passives:
+  lifesteal:
+    heal: 1.0
+  thorns:
+    reflected-damage: 1.0
+  second-wind:
+    heal: 4.0
+    cooldown-seconds: 300
+  bleed:
+    damage: 1.0
+    duration-seconds: 3
+  dash:
+    cooldown-seconds: 12
+    power: 1.4
