@@ -252,12 +252,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
             victim.sendMessage(Component.text("Tu as perdu une âme. Total : " + getSouls(v), NamedTextColor.RED));
             if (getSouls(v) == 1 && !lastStandDeadline.containsKey(v) && !lastStandFailed.contains(v)) beginLastStand(victim);
         } else {
-            if (old > 1) {
-                souls.put(v, old - 1);
-                removeLastPassive(v);
-                if (getSouls(v) == 1 && !lastStandDeadline.containsKey(v) && !lastStandFailed.contains(v)) beginLastStand(victim);
-            } else souls.put(v, 1);
-            victim.sendMessage(Component.text("Mort PvE : une âme est détruite. Total : " + getSouls(v), NamedTextColor.RED));
+            victim.sendMessage(Component.text("Mort PvE : aucune âme perdue. Total : " + getSouls(v), NamedTextColor.GREEN));
         }
         saveData();
     }
