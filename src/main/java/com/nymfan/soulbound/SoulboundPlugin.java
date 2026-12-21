@@ -187,7 +187,7 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
 
     @EventHandler public void onDeath(PlayerDeathEvent e) {
         Player victim = e.getEntity();
-        Player killer = victim.getKiller();
+        Player killer = getPlayerFinisher(victim);
         UUID v = victim.getUniqueId();
         int old = getSouls(v);
         long now = System.currentTimeMillis();
@@ -255,6 +255,15 @@ public final class SoulboundPlugin extends JavaPlugin implements Listener, Comma
             victim.sendMessage(Component.text("Mort PvE : aucune âme perdue. Total : " + getSouls(v), NamedTextColor.GREEN));
         }
         saveData();
+    }
+
+    private Player getPlayerFinisher(Player victim) {
+        EntityDamageEvent lastDamage = victim.getLastDamageCause();
+        if (!(lastDamage instanceof EntityDamageByEntityEvent damage)) return null;
+        if (damage.getDamager() instanceof Player player) return player;
+        if (damage.getDamager() instanceof org.bukkit.entity.Projectile projectile
+                && projectile.getShooter() instanceof Player player) return player;
+        return null;
     }
 
     private void beginLastStand(Player p) {
